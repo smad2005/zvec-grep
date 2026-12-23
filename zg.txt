@@ -1,0 +1,257 @@
+ZG (zvec-grep) — ШПАРГАЛКА ДЛЯ КОНСОЛИ
+=======================================
+
+Все команды запускаются из папки проекта (или её подпапки) —
+zg сам находит ближайший индекс .zvec-grep\ вверх по дереву.
+
+    cd E:\temp\Mtproxyapk
+
+
+1. ПЕРВЫЙ РАЗ В ПРОЕКТЕ — ПОСТРОИТЬ ИНДЕКС
+------------------------------------------
+zg index                                  построить / обновить индекс (только изменённые файлы)
+zg index --rebuild                        пересобрать с нуля (после смены модели или патча языков)
+zg status                                 готов ли индекс, сколько файлов, что пропущено
+zg index --debug                          какие файлы пропущены и почему
+
+
+Обновить индекс (рефреш) на RTX 3060, без zg-сервера Pi:
+   $env:GGML_VK_VISIBLE_DEVICES = '1'
+   zg index --mode direct --device vulkan
+   (только новые/изменённые файлы; модель берётся из индекса, --embedding не нужен.
+    Если "LOCK.BUSY" — индекс занят zg-сервером, см. раздел 9.)
+Рефреш прямо при поиске:  zg query --refresh wait --human "вопрос"
+   (если запущен zg-сервер, доиндексирует ОН — не обязательно на RTX)
+
+Только часть проекта:
+zg index -g "app/src/**" -g "!**/build/**"
+
+Модель (по умолчанию local/potion-code-16m-v2 — для кода):
+zg --index --rebuild --embedding local/potion-multilingual-128m      много русского текста/доков
+zg --index --rebuild --embedding local/jina-embeddings-v2-base-code  точнее по коду, медленнее
+
+
+Удалить индекс проекта (исходники не трогает):
+zg index --drop --yes
+
+
+2. ПОИСК — ЧЕТЫРЕ СПОСОБА
+-------------------------
+Добавляй --human, чтобы вывод был удобен для чтения (символ, scope, сигнатура, код).
+
+а) По смыслу + словам (по умолчанию). Когда не знаешь, как называется и где лежит:
+   zg query --human "как проверяется что прокси живой"
+   zg query --human "where is the proxy list sorted by ping"
+
+б) Только по смыслу (вектор):
+   zg query --human --vector "retry logic after network failure"
+
+в) По точным словам с ранжированием (BM25). Знаешь имя/термин:
+   zg query --human --fts "MtProtoHandshakeChecker"
+   zg query --human --fts "resPQ nonce"
+
+г) Точный текст / regex — как grep, находит ВСЕ вхождения, индекс не нужен:
+   zg query --rg -n -F "resPQ"                    точная строка, с номерами строк
+   zg query --rg -n "fun \w+Check"                regex
+   zg query --rg -n -i -F "timeout" app/src       без учёта регистра, в папке
+   zg query --rg -n -C 3 -F "resPQ"               + 3 строки контекста
+   zg query --rg -n -e "-secret"                  шаблон начинается с "-"
+
+Смысл + точный якорь в одном запросе:
+   zg query --human --hybrid "proxy health check" --fts "HandshakeResult" --fuse
+
+
+3. ФИЛЬТРЫ
+----------
+--limit 10                       сколько результатов (по умолчанию 7)
+-t kotlin   /  -t csharp         только этот тип файлов (можно несколько -t)
+-T markdown                      исключить тип (например доки)
+-g "app/src/**"                  только эти пути
+-g "!**/test/**"                 исключить пути
+--iglob "**/*viewmodel*"         путь без учёта регистра
+--modified-after 2026-08-20      только файлы, изменённые после даты
+--modified-before 2026-09-01     ... до даты
+
+Только определённый вид символов:
+--symbol-type function           функции/методы
+--symbol-type class              классы, object, record, struct
+--symbol-type interface | module | value | alias
+--prefer-symbol                  поднять наверх точное совпадение имени символа
+
+Примеры:
+   zg query --human "handshake" --symbol-type function -t kotlin
+   zg query --human --fts "CountryResolver" --prefer-symbol
+   zg query --human "dns resolving" -g "app/src/**" -T markdown --limit 5
+
+
+4. ВЫВОД
+--------
+--human                          читаемый вывод (по умолчанию — компактный markdown для агента)
+--preview none|short|full        сколько кода показывать (с --human по умолчанию full)
+--refresh wait                   сначала доиндексировать свежие правки, потом искать
+--debug   /  --trace             почему результат попал в выдачу (диагностика)
+
+
+5. СЕРВЕР (необязательно — ускоряет повторные запросы)
+------------------------------------------------------
+zg server on                     запустить (модель держится в памяти)
+zg server off                    остановить
+zg server status                 состояние
+Pi запускает и гасит его сам. Вручную: startzv.ps1 / stopzv.ps1 в C:\Users\Max\.pi\agent\
+Пока сервер запущен, zg index по умолчанию идёт ЧЕРЕЗ НЕГО, с его переменными
+окружения, а не твоими. Для индексации на GPU — --mode direct (см. раздел 9).
+
+
+6. ЧТО ВЫБРАТЬ
+--------------
+Знаю точную строку / имя, нужны ВСЕ места        -> zg query --rg -n -F "..."
+Знаю имя, нужно самое релевантное                  -> zg query --human --fts "..."
+Не знаю, как называется / где лежит                -> zg query --human "вопрос словами"
+Вопрос про архитектуру, связь нескольких файлов    -> zg query --human "вопрос" --limit 10
+Нужен ответ словами, а не фрагменты                -> pi -p "вопрос"  (агент сам вызовет zg)
+
+
+7. ЕСЛИ РЕЗУЛЬТАТЫ ПЛОХИЕ
+-------------------------
+1. zg status                     индекс тот? готов? (fresh / possibly_stale)
+2. сузить: -g "путь/**" или -t kotlin
+3. добавить точное слово: --fts "ИмяКласса"
+4. если текст известен точно — --rg
+5. запрос на английском часто точнее для кода (модель кодовая)
+6. zg index --debug              файл мог быть пропущен (бинарный, слишком большой)
+
+
+8. ЛОКАЛЬНЫЙ ПАТЧ C# / KOTLIN
+-----------------------------
+C# (.cs) и Kotlin (.kt/.kts) разбираются на классы/методы только благодаря патчу.
+После каждого обновления zg (npm update -g @zvec/zvec-grep):
+   pwsh -File C:\Users\Max\.pi\agent\patch-zg-csharp.ps1
+   zg server off
+   cd <проект>; zg index --rebuild
+Откат: patch-zg-csharp.ps1 -Revert
+
+
+9. ЭМБЕДДИНГИ (МОДЕЛИ ДЛЯ ПОИСКА ПО СМЫСЛУ)
+-------------------------------------------
+Эмбеддинг = текст, превращённый в вектор чисел, передающий его смысл.
+Похожие по смыслу фрагменты получают близкие векторы, даже при разных словах:
+"как проверяется что прокси живой" находит MtProtoHandshakeChecker / resPQ.
+
+Нужны только для поиска по смыслу (по умолчанию и --vector).
+--rg и --fts работают без них.
+Модель выбирается при создании индекса и хранится в нём; zg status показывает какая.
+С PDF/Office модели НЕ помогают — zg такие файлы не читает вообще (см. ниже).
+
+ПО УМОЛЧАНИЮ: local/potion-code-16m-v2 — маленькая (32 МБ), очень быстрая,
+обучена на коде, лучше всего понимает английский.
+
+ЛОКАЛЬНЫЕ (скачиваются один раз в ~/.zvec-grep/models, данные не уходят с ПК)
+  МОДЕЛЬ                              ДЛЯ ЧЕГО                          ВЕКТОР  ДЛИНА*
+  local/potion-code-16m-v2            код, быстро (по умолчанию)          256    1024
+  local/potion-retrieval-32m          английские тексты                   512    1024
+  local/potion-multilingual-128m      русский/многоязычный текст, доки    256    1024
+  local/all-minilm-l6-v2              короткие английские тексты          384     256
+  local/bge-small-en-v1.5             английские абзацы                   384     512
+  local/multilingual-e5-small         компактная многоязычная             384     512
+  local/jina-embeddings-v2-base-code  код, длинные фрагменты, точнее      768    8192
+  local/gte-modernbert-base           длинные английские документы        768    8192
+  local/nomic-embed-text-v1.5         длинные английские документы        768    8192
+  local/embeddinggemma-300m           многоязычные код и документы        768    2048
+  local/qwen3-embedding-0.6b          самая качественная, многоязычная   1024    8192
+  * ДЛИНА — сколько токенов фрагмента модель учитывает.
+
+  potion-*  — статические таблицы: мгновенно, только CPU, GPU не нужен.
+  остальные — нейросети (ONNX / llama.cpp): медленнее, можно на видеокарте:
+     $env:GGML_VK_VISIBLE_DEVICES = '1'
+     zg index --rebuild --embedding local/qwen3-embedding-0.6b --device vulkan --mode direct
+  (на этом ПК --device cuda НЕ работает — см. "ВИДЕОКАРТА" ниже)
+  Проверено на этом ПК: potion-code-16m-v2, all-minilm-l6-v2,
+  qwen3-embedding-0.6b на Vulkan/RTX 3060 (~4.5 ГБ VRAM, загрузка 55-85%).
+  embeddinggemma-300m не проверялась.
+
+УДАЛЁННЫЕ (Alibaba DashScope, нужен API-ключ, текст УХОДИТ на сервер)
+  qwen/text-embedding-v4              текст
+  qwen/qwen3.7-text-embedding         очень длинные тексты (до 128000 токенов)
+  qwen/qwen3-vl-embedding             текст + картинки (PNG/JPG/GIF/WebP, не PDF)
+  Настройка:
+     zg config provider set qwen --api-key "КЛЮЧ"
+     zg index --rebuild --embedding qwen/text-embedding-v4 --allow-remote
+
+СМЕНИТЬ МОДЕЛЬ
+  zg index --rebuild --embedding local/potion-multilingual-128m    для одного проекта
+  zg config model set local/potion-multilingual-128m --default     по умолчанию для новых индексов
+  zg help models                                                   актуальный список
+
+КАК ВЫБРАТЬ
+  обычный код, хочется быстро                -> potion-code-16m-v2 (ничего не менять)
+  много русского текста / документации       -> potion-multilingual-128m
+  код, нужна точность, не жалко времени      -> jina-embeddings-v2-base-code
+  максимум качества, есть видеокарта         -> qwen3-embedding-0.6b --device vulkan
+
+ВИДЕОКАРТА (--device auto | cpu | vulkan | cuda)
+  На этом ПК использовать VULKAN, закрепив за RTX 3060 (рабочая команда):
+     $env:GGML_VK_VISIBLE_DEVICES = '1'
+     zg index --rebuild --embedding local/qwen3-embedding-0.6b --device vulkan --mode direct
+     zg index --rebuild --embedding local/jina-embeddings-v2-base-code --device vulkan --mode direct
+
+  Зачем каждая часть:
+     GGML_VK_VISIBLE_DEVICES=1  в Vulkan GPU0 = AMD Radeon, GPU1 = RTX 3060.
+                                У zg нет флага выбора видеокарты — только эта
+                                переменная (её читает llama.cpp).
+     --mode direct              считать эмбеддинги в этом же процессе.
+                                Без него (режим auto) zg index отдаёт работу
+                                запущенному zg-серверу (его держит Pi). Сервер
+                                НЕ видит переменные из твоей консоли — на этом
+                                ПК он завис на rebuild (0% GPU/CPU) и держал
+                                блокировку индекса.
+
+  Навсегда, чтобы не писать флаги (новый терминал после setx; Pi тоже
+  перезапустить, чтобы сервер подхватил переменные):
+     setx ZVEC_GREP_DEVICE vulkan
+     setx GGML_VK_VISIBLE_DEVICES 1
+
+  Если zg пишет:
+     Error: Index unavailable
+     Code: ZVEC_GREP.ENGINE.LOCK.BUSY ... ownerOperation: index.rebuild  ownerPid: NNNN
+  -> индекс занят (обычно зависшим zg-сервером). Посмотреть процессы:
+     Get-CimInstance Win32_Process -Filter "Name='node.exe'" | ? CommandLine -match zvec | select ProcessId,CommandLine
+  -> zg server off  (или Stop-Process -Id NNNN -Force), потом повторить index.
+
+  Зависание выглядит так: строка "Indexing files: 0/N embedding ..." повторяется,
+  а nvidia-smi показывает 0% и ~17 MiB. Норма: десятки % и гигабайты VRAM.
+
+  Почему не cuda: стоит только драйвер NVIDIA, CUDA Toolkit не установлен ->
+  нет cudart64_12.dll / cublas64_12.dll, и zg пишет:
+     llama.cpp GPU init failed (NoBinaryFoundError), falling back to CPU.
+  Vulkan работает без доп. установок (RTX 3060 видна через Vulkan).
+  Для модели 0.6B разница Vulkan vs CUDA небольшая.
+
+  Нюанс: Vulkan видит 2 GPU — встроенную AMD Radeon и RTX 3060.
+  Порядок проверить:  vulkaninfo --summary   (GPU0/GPU1, deviceName)
+  Во время индексации проверить, что грузится именно RTX:
+     nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv -l 5
+
+  Проверить, что видит llama.cpp:
+     cd $env:APPDATA\npm\node_modules\@zvec\zvec-grep
+     npx --no-install node-llama-cpp inspect gpu
+
+  Если всё же нужна CUDA: поставить CUDA Toolkit 12.x (именно 12, не 13 —
+  бинарники собраны под 12), перезапустить терминал, в inspect gpu должно
+  стать "CUDA: available" — тогда заработает --device cuda.
+
+
+10. PDF / WORD / EXCEL
+----------------------
+zg пропускает .pdf .doc(x) .ppt(x) .xls(x) как бинарные — никакая модель не поможет.
+Обход: сконвертировать в текст рядом с оригиналом, потом zg index:
+   pdftotext -layout -enc UTF-8 doc.pdf doc.pdf.txt
+Сканы без текстового слоя дадут пустой файл — нужен OCR (например Tesseract).
+
+
+11. СПРАВКА
+-----------
+zg help                  все команды
+zg help query            все флаги поиска
+zg help index            все флаги индексации
+zg help file-types       какие языки разбираются структурно
+zg help environment      переменные окружения
